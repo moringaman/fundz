@@ -106,3 +106,33 @@ async def ack_low_balance():
     """Acknowledge low balance alert — suppresses Telegram notifications for 24h."""
     accumulation_service.ack_low_balance()
     return {"status": "acknowledged"}
+
+
+# ── Hyperliquid account mode (unified vs standard) ───────────────────────
+# Unified account mode blocks sub-account transfers ("Action disabled when
+# unified account is active"), so expose a switch on the funding page.
+
+class AccountModeRequest(BaseModel):
+    mode: str  # "disabled" (standard) | "unifiedAccount" | "portfolioMargin"
+
+
+@router.get("/hl-account-mode")
+async def get_hl_account_mode():
+    """Current Hyperliquid account abstraction mode."""
+    from app.services.hl_live_trading import hl_live_trading
+    try:
+        return await hl_live_trading.get_account_abstraction()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.put("/hl-account-mode")
+async def set_hl_account_mode(req: AccountModeRequest):
+    """Switch Hyperliquid account abstraction mode."""
+    from app.services.hl_live_trading import hl_live_trading
+    try:
+        return await hl_live_trading.set_account_abstraction(req.mode)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))

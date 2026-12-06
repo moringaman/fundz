@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Plus, Send, TrendingUp, Wallet, RefreshCw, DollarSign, PiggyBank, ArrowUpFromLine, Globe } from 'lucide-react';
+import { Plus, Send, TrendingUp, Wallet, RefreshCw, DollarSign, PiggyBank, ArrowUpFromLine, Globe, Layers } from 'lucide-react';
 import api from '../lib/api';
 
 export default function AccumulationPage() {
@@ -10,6 +10,40 @@ export default function AccumulationPage() {
   const [transferAmount, setTransferAmount] = useState('');
   const [editingAsset, setEditingAsset] = useState<string | null>(null);
   const [liveMode, setLiveMode] = useState(false);
+  // Hyperliquid account abstraction mode. Unified mode blocks sub-account transfers.
+  const [hlMode, setHlMode] = useState<string | null>(null);
+  const [hlModeError, setHlModeError] = useState<string | null>(null);
+  const [hlModeBusy, setHlModeBusy] = useState(false);
+
+  const fetchHlMode = async () => {
+    try {
+      const res = await api.get('accumulation/hl-account-mode');
+      setHlMode(res.data?.mode ?? null);
+      setHlModeError(null);
+    } catch (e: any) {
+      setHlMode(null);
+      setHlModeError(e.response?.data?.detail || 'Could not read Hyperliquid account mode');
+    }
+  };
+
+  const hlUnified = hlMode === 'unifiedAccount' || hlMode === 'portfolioMargin';
+
+  const toggleHlMode = async () => {
+    const target = hlUnified ? 'disabled' : 'unifiedAccount';
+    const label = target === 'disabled' ? 'Standard (sub-account transfers allowed)' : 'Unified account';
+    if (!confirm(`Switch Hyperliquid account mode to ${label}?`)) return;
+    setHlModeBusy(true);
+    try {
+      const res = await api.put('accumulation/hl-account-mode', { mode: target });
+      setHlMode(res.data?.mode ?? target);
+      setHlModeError(null);
+    } catch (e: any) {
+      alert(e.response?.data?.detail || 'Failed to change Hyperliquid account mode');
+      fetchHlMode();
+    } finally {
+      setHlModeBusy(false);
+    }
+  };
 
   const fetch = async () => {
     try {
@@ -29,7 +63,7 @@ export default function AccumulationPage() {
     }
   };
 
-  useEffect(() => { fetch(); }, []);
+  useEffect(() => { fetch(); fetchHlMode(); }, []);
 
   const deposit = async () => {
     const amt = parseFloat(depositAmount);
@@ -134,9 +168,31 @@ export default function AccumulationPage() {
               <Send size={14} /> Transfer
             </button>
           </div>
-          <button className="agent-btn" onClick={fetch} style={{ display: 'flex', alignItems: 'center', gap: '.3rem', alignSelf: 'flex-end' }}>
+          <button className="agent-btn" onClick={() => { fetch(); fetchHlMode(); }} style={{ display: 'flex', alignItems: 'center', gap: '.3rem', alignSelf: 'flex-end' }}>
             <RefreshCw size={14} /> Refresh
           </button>
+        </div>
+        <div className="panel-body" style={{ display: 'flex', alignItems: 'center', gap: '.75rem', flexWrap: 'wrap', borderTop: '1px solid var(--border)' }}>
+          <Layers size={14} />
+          <div>
+            <div className="form-label" style={{ marginBottom: '.15rem' }}>Hyperliquid Account Mode</div>
+            <div style={{ fontSize: '.78rem', color: 'var(--text-dim)' }}>
+              {hlModeError
+                ? hlModeError
+                : hlMode === null
+                  ? 'Loading...'
+                  : hlUnified
+                    ? `${hlMode === 'portfolioMargin' ? 'Portfolio margin' : 'Unified account'}: sub-account transfers are blocked`
+                    : 'Standard: sub-account transfers allowed'}
+            </div>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '.4rem', cursor: hlModeBusy || hlMode === null ? 'default' : 'pointer', fontSize: '.78rem', marginLeft: 'auto' }}>
+            <span style={{ color: hlUnified ? 'var(--accent)' : 'var(--text-secondary)', fontWeight: 600 }}>
+              {hlUnified ? 'UNIFIED' : 'STANDARD'}
+            </span>
+            <input type="checkbox" checked={hlUnified} disabled={hlModeBusy || hlMode === null}
+              onChange={toggleHlMode} style={{ accentColor: 'var(--accent)' }} />
+          </label>
         </div>
       </div>
 

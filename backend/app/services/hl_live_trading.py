@@ -663,6 +663,89 @@ class HyperliquidLiveTradingService:
             logger.warning(f"HLTrading: get_balance failed: {exc}")
             return {"available": 0.0, "total": 0.0, "currency": "USDC", "error": str(exc)}
 
+    # ── Account abstraction mode (unified / standard / portfolio margin) ──
+
+    ABSTRACTION_MODES = ("disabled", "unifiedAccount", "portfolioMargin")
+    _AGENT_ABSTRACTION_WIRE = {"disabled": "i", "unifiedAccount": "u", "portfolioMargin": "p"}
+
+    def _account_address(self) -> Optional[str]:
+        """Main account address: configured address, else the key's own address."""
+        from app.config import settings as _s
+        if _s.hyperliquid_wallet_address:
+            return _s.hyperliquid_wallet_address
+        if _s.hyperliquid_wallet_key:
+            from eth_account import Account  # type: ignore
+            return Account.from_key(_s.hyperliquid_wallet_key).address
+        return None
+
+    async def get_account_abstraction(self) -> dict:
+        """Read the current account abstraction mode from Hyperliquid."""
+        addr = self._account_address()
+        if not addr:
+            raise RuntimeError("HYPERLIQUID_WALLET_ADDRESS not configured")
+        mode = await self._get_info().get_user_abstraction(addr)
+        return {
+            "address": addr,
+            "mode": mode,
+            # "default"/"disabled" both mean standard (manual) mode.
+            "unified": mode in ("unifiedAccount", "portfolioMargin"),
+        }
+
+    async def set_account_abstraction(self, mode: str) -> dict:
+        """Switch the account abstraction mode.
+
+        Uses the user-signed ``userSetAbstraction`` action when the configured
+        key is the main wallet, otherwise the agent-signed ``agentSetAbstraction``
+        (API wallets cannot sign user actions).
+        """
+        import asyncio
+
+        if mode not in self.ABSTRACTION_MODES:
+            raise ValueError(f"Invalid mode {mode!r}; expected one of {self.ABSTRACTION_MODES}")
+        addr = self._account_address()
+        if not addr:
+            raise RuntimeError("HYPERLIQUID_WALLET_ADDRESS not configured")
+        ex = self._get_exchange()
+        is_main_wallet = ex.wallet.address.lower() == addr.lower()
+
+        def _send():
+            if is_main_wallet:
+                if hasattr(ex, "user_set_abstraction"):
+                    return ex.user_set_abstraction(addr, mode)
+                # Older SDKs: sign the user action ourselves.
+                from hyperliquid.utils.signing import (  # type: ignore
+                    get_timestamp_ms, sign_user_signed_action,
+                )
+                from hyperliquid.utils.constants import MAINNET_API_URL  # type: ignore
+                nonce = get_timestamp_ms()
+                action = {"type": "userSetAbstraction", "user": addr.lower(),
+                          "abstraction": mode, "nonce": nonce}
+                sig = sign_user_signed_action(
+                    ex.wallet, action,
+                    [
+                        {"name": "hyperliquidChain", "type": "string"},
+                        {"name": "user", "type": "address"},
+                        {"name": "abstraction", "type": "string"},
+                        {"name": "nonce", "type": "uint64"},
+                    ],
+                    "HyperliquidTransaction:UserSetAbstraction",
+                    ex.base_url == MAINNET_API_URL,
+                )
+                return ex.post("/exchange", {"action": action, "nonce": nonce, "signature": sig})
+            if not hasattr(ex, "agent_set_abstraction"):
+                raise RuntimeError(
+                    "The configured key is an API (agent) wallet and the installed "
+                    "hyperliquid-python-sdk is too old for agentSetAbstraction. "
+                    "Upgrade to >=0.24 or switch the mode in the Hyperliquid UI."
+                )
+            return ex.agent_set_abstraction(self._AGENT_ABSTRACTION_WIRE[mode])
+
+        result = await asyncio.to_thread(_send)
+        if not isinstance(result, dict) or result.get("status") != "ok":
+            raise RuntimeError(f"Hyperliquid rejected mode change: {result}")
+        logger.info(f"HLTrading: account abstraction set to {mode} for {addr}")
+        return {**(await self.get_account_abstraction()), "result": result}
+
     @classmethod
     def fee_rate_for(cls, symbol: str) -> float:  # noqa: ARG003
         """Hyperliquid taker fee: 0.035%."""
